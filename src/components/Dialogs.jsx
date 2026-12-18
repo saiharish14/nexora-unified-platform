@@ -68,6 +68,7 @@ export function AuthDialog({
   onForgotPassword,
   onResetPassword,
   onAuthenticationSuccess,
+  onBlockedModuleLaunch,
   onNotify,
   authenticationError,
   clearAuthRedirect,
@@ -475,7 +476,10 @@ export function AuthDialog({
                 <a
                   className="auth-module-link"
                   href={blockedModuleUrl}
-                  onClick={onClose}
+                  onClick={() => {
+                    if (module) onBlockedModuleLaunch?.(module)
+                    onClose()
+                  }}
                   rel="noopener noreferrer"
                   target="_blank"
                 >

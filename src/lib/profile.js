@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { createSetupAwareError } from './supabaseErrors.js'
 
 const AVATAR_BUCKET = 'avatars'
 const SIGNED_URL_EXPIRY_SECONDS = 60 * 60
@@ -78,25 +79,11 @@ export function validateAvatarFile(file) {
   return ''
 }
 
-function isMissingSetupError(error) {
-  const code = error?.code || ''
-  const message = error?.message || ''
-  return (
-    code === 'PGRST205' ||
-    code === '42P01' ||
-    /could not find the table/i.test(message) ||
-    /bucket not found/i.test(message)
-  )
-}
+const PROFILE_SETUP_MESSAGE =
+  'Profile database or Storage bucket is not set up in Supabase yet. Run supabase/profile_setup.sql in the Supabase SQL Editor.'
 
 function createProfileError(error, fallbackMessage) {
-  const setupMissing = isMissingSetupError(error)
-  const message = setupMissing
-    ? 'Profile database or Storage bucket is not set up in Supabase yet. Run supabase/profile_setup.sql in the Supabase SQL Editor.'
-    : error?.message || fallbackMessage
-  const wrapped = new Error(message)
-  wrapped.isSetupMissing = setupMissing
-  return wrapped
+  return createSetupAwareError(error, fallbackMessage, PROFILE_SETUP_MESSAGE)
 }
 
 async function createSignedAvatarUrl(avatarPath) {

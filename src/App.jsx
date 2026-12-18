@@ -20,9 +20,18 @@ import {
   uploadUserAvatar,
 } from './lib/profile.js'
 import { supabase } from './lib/supabase.js'
+import {
+  addFavoriteModule,
+  clearModuleActivity,
+  fetchFavoriteModules,
+  fetchModuleActivity,
+  recordModuleActivity,
+  removeFavoriteModule,
+} from './lib/workspace.js'
 import './App.css'
 
 const authRedirectBase = import.meta.env.VITE_AUTH_REDIRECT_URL
+const EMPTY_ITEMS = []
 
 function getAuthRedirectUrl(flow) {
   const redirectUrl = new URL(
@@ -76,6 +85,20 @@ function App() {
     loading: false,
     error: '',
   })
+  const [activityState, setActivityState] = useState({
+    userId: null,
+    items: [],
+    loading: false,
+    error: '',
+  })
+  const [favoritesState, setFavoritesState] = useState({
+    userId: null,
+    items: [],
+    loading: false,
+    error: '',
+  })
+  const [favoriteBusyIds, setFavoriteBusyIds] = useState({})
+  const [isClearingActivity, setIsClearingActivity] = useState(false)
   const [passwordRecoveryReady, setPasswordRecoveryReady] = useState(false)
   const [notification, setNotification] = useState(null)
   const notificationId = useRef(0)
@@ -131,16 +154,93 @@ function App() {
     }
   }, [])
 
+  const loadActivity = useCallback(async (user) => {
+    if (!user?.id) {
+      setActivityState({
+        userId: null,
+        items: [],
+        loading: false,
+        error: '',
+      })
+      return
+    }
+
+    setActivityState((current) => ({
+      userId: user.id,
+      items: current.userId === user.id ? current.items : [],
+      loading: true,
+      error: '',
+    }))
+
+    try {
+      const items = await fetchModuleActivity(user)
+      setActivityState({
+        userId: user.id,
+        items,
+        loading: false,
+        error: '',
+      })
+    } catch (error) {
+      setActivityState({
+        userId: user.id,
+        items: [],
+        loading: false,
+        error: error.message || 'Unable to load recent activity.',
+      })
+    }
+  }, [])
+
+  const loadFavorites = useCallback(async (user) => {
+    if (!user?.id) {
+      setFavoritesState({
+        userId: null,
+        items: [],
+        loading: false,
+        error: '',
+      })
+      return
+    }
+
+    setFavoritesState((current) => ({
+      userId: user.id,
+      items: current.userId === user.id ? current.items : [],
+      loading: true,
+      error: '',
+    }))
+
+    try {
+      const items = await fetchFavoriteModules(user)
+      setFavoritesState({
+        userId: user.id,
+        items,
+        loading: false,
+        error: '',
+      })
+    } catch (error) {
+      setFavoritesState({
+        userId: user.id,
+        items: [],
+        loading: false,
+        error: error.message || 'Unable to load favourite modules.',
+      })
+    }
+  }, [])
+
+  const verifiedUserId = isVerifiedSession(authSession)
+    ? authSession.user.id
+    : null
+
   useEffect(() => {
-    const verifiedUser = isVerifiedSession(authSession) ? authSession.user : null
-    if (!verifiedUser) return undefined
+    if (!verifiedUserId) return undefined
 
     let active = true
-    fetchUserProfile(verifiedUser)
+    const userRef = { id: verifiedUserId }
+
+    fetchUserProfile(userRef)
       .then((loadedProfile) => {
         if (!active) return
         setProfileState({
-          userId: verifiedUser.id,
+          userId: verifiedUserId,
           data: loadedProfile,
           loading: false,
           error: '',
@@ -149,17 +249,68 @@ function App() {
       .catch((error) => {
         if (!active) return
         setProfileState({
-          userId: verifiedUser.id,
+          userId: verifiedUserId,
           data: EMPTY_PROFILE,
           loading: false,
           error: error.message || 'Unable to load your profile.',
         })
       })
 
+    fetchModuleActivity(userRef)
+      .then((items) => {
+        if (!active) return
+        setActivityState((current) => {
+          const currentForUser =
+            current.userId === verifiedUserId ? current.items : EMPTY_ITEMS
+          const fetchedIds = new Set(items.map((item) => item.id))
+          const newlyRecorded = currentForUser.filter(
+            (item) => !fetchedIds.has(item.id),
+          )
+          const merged = [...newlyRecorded, ...items]
+            .sort((a, b) => new Date(b.accessedAt) - new Date(a.accessedAt))
+            .slice(0, 30)
+          return {
+            userId: verifiedUserId,
+            items: merged,
+            loading: false,
+            error: '',
+          }
+        })
+      })
+      .catch((error) => {
+        if (!active) return
+        setActivityState({
+          userId: verifiedUserId,
+          items: [],
+          loading: false,
+          error: error.message || 'Unable to load recent activity.',
+        })
+      })
+
+    fetchFavoriteModules(userRef)
+      .then((items) => {
+        if (!active) return
+        setFavoritesState({
+          userId: verifiedUserId,
+          items,
+          loading: false,
+          error: '',
+        })
+      })
+      .catch((error) => {
+        if (!active) return
+        setFavoritesState({
+          userId: verifiedUserId,
+          items: [],
+          loading: false,
+          error: error.message || 'Unable to load favourite modules.',
+        })
+      })
+
     return () => {
       active = false
     }
-  }, [authSession])
+  }, [verifiedUserId])
 
   useEffect(() => {
     let active = true
@@ -434,6 +585,19 @@ function App() {
         loading: false,
         error: '',
       })
+      setActivityState({
+        userId: null,
+        items: [],
+        loading: false,
+        error: '',
+      })
+      setFavoritesState({
+        userId: null,
+        items: [],
+        loading: false,
+        error: '',
+      })
+      setFavoriteBusyIds({})
       setActivePage('dashboard')
       setSelectedModule(null)
       setAuthMode(null)
@@ -454,6 +618,29 @@ function App() {
     !isCurrentUserProfile || profileState.loading
   )
   const profileLoadError = isCurrentUserProfile ? profileState.error : ''
+
+  const isCurrentUserActivity =
+    Boolean(verifiedUser?.id) && activityState.userId === verifiedUser.id
+  const userActivity = isCurrentUserActivity
+    ? activityState.items
+    : EMPTY_ITEMS
+  const activityLoading =
+    Boolean(verifiedUser) && (!isCurrentUserActivity || activityState.loading)
+  const activityError = isCurrentUserActivity ? activityState.error : ''
+
+  const isCurrentUserFavorites =
+    Boolean(verifiedUser?.id) && favoritesState.userId === verifiedUser.id
+  const userFavorites = isCurrentUserFavorites
+    ? favoritesState.items
+    : EMPTY_ITEMS
+  const favoritesLoading =
+    Boolean(verifiedUser) &&
+    (!isCurrentUserFavorites || favoritesState.loading)
+  const favoritesError = isCurrentUserFavorites ? favoritesState.error : ''
+  const favoriteModuleIds = useMemo(
+    () => new Set(userFavorites.map((item) => item.moduleId)),
+    [userFavorites],
+  )
 
   async function handleSaveProfile(fields) {
     if (!verifiedUser) {
@@ -503,20 +690,141 @@ function App() {
     return updated
   }
 
+  async function recordLaunch(targetUser, module) {
+    if (
+      !targetUser?.id ||
+      !module?.id ||
+      !module?.url ||
+      underDevelopmentModuleIds.has(module.id)
+    ) {
+      return
+    }
+
+    try {
+      const inserted = await recordModuleActivity(targetUser, module)
+      if (!inserted) return
+
+      setActivityState((current) => {
+        const existingItems =
+          current.userId === targetUser.id ? current.items : []
+        return {
+          userId: targetUser.id,
+          items: [inserted, ...existingItems].slice(0, 30),
+          loading: false,
+          error: '',
+        }
+      })
+    } catch (error) {
+      setActivityState((current) => ({
+        userId: targetUser.id,
+        items: current.userId === targetUser.id ? current.items : [],
+        loading: false,
+        error: error.message || 'Unable to record module activity.',
+      }))
+    }
+  }
+
+  async function handleToggleFavorite(module) {
+    if (!verifiedUser) {
+      notify('info', 'Sign in to save favourite modules to your Nexora account.')
+      setSelectedModule(null)
+      setAuthMode('signin')
+      return
+    }
+
+    if (!module?.id || favoriteBusyIds[module.id]) return
+
+    const alreadyFavorite = favoriteModuleIds.has(module.id)
+    setFavoriteBusyIds((current) => ({ ...current, [module.id]: true }))
+
+    try {
+      if (alreadyFavorite) {
+        await removeFavoriteModule(verifiedUser, module.id)
+        setFavoritesState((current) => ({
+          userId: verifiedUser.id,
+          items: (current.userId === verifiedUser.id
+            ? current.items
+            : []
+          ).filter((item) => item.moduleId !== module.id),
+          loading: false,
+          error: '',
+        }))
+        notify('info', `Removed ${module.name} from favourites.`)
+      } else {
+        const savedFavorite = await addFavoriteModule(verifiedUser, module)
+        setFavoritesState((current) => {
+          const existing =
+            current.userId === verifiedUser.id ? current.items : []
+          return {
+            userId: verifiedUser.id,
+            items: [
+              savedFavorite,
+              ...existing.filter((item) => item.moduleId !== module.id),
+            ],
+            loading: false,
+            error: '',
+          }
+        })
+        notify('success', `Added ${module.name} to favourites.`)
+      }
+    } catch (error) {
+      notify(
+        'error',
+        error.message || 'Unable to update your favourite modules.',
+      )
+    } finally {
+      setFavoriteBusyIds((current) => {
+        const next = { ...current }
+        delete next[module.id]
+        return next
+      })
+    }
+  }
+
+  async function handleClearActivity() {
+    if (!verifiedUser || isClearingActivity) return
+
+    setIsClearingActivity(true)
+    try {
+      await clearModuleActivity(verifiedUser)
+      setActivityState({
+        userId: verifiedUser.id,
+        items: [],
+        loading: false,
+        error: '',
+      })
+      notify('success', 'Recent activity history cleared.')
+    } catch (error) {
+      notify(
+        'error',
+        error.message || 'Unable to clear recent activity history.',
+      )
+    } finally {
+      setIsClearingActivity(false)
+    }
+  }
+
   function requestModuleAccess(module) {
     if (underDevelopmentModuleIds.has(module.id)) {
       setUnderDevelopmentModule(module)
       return
     }
 
-    setSelectedModule(module)
-
-    if (isVerifiedSession(authSession) && module.url) {
+    if (verifiedUser && module.url) {
       const moduleTab = window.open(module.url, '_blank')
-      if (moduleTab) moduleTab.opener = null
+      if (moduleTab) {
+        moduleTab.opener = null
+        void recordLaunch(verifiedUser, module)
+      } else {
+        notify(
+          'error',
+          'Your browser blocked the new tab. Please allow pop-ups to open this module.',
+        )
+      }
       return
     }
 
+    setSelectedModule(module)
     setAuthMode('signin')
   }
 
@@ -536,10 +844,12 @@ function App() {
     if (selectedModule?.url) {
       if (pendingModuleTab && !pendingModuleTab.closed) {
         pendingModuleTab.location.replace(selectedModule.url)
+        void recordLaunch(session.user, selectedModule)
       } else {
         const moduleTab = window.open(selectedModule.url, '_blank')
         if (!moduleTab) return false
         moduleTab.opener = null
+        void recordLaunch(session.user, selectedModule)
       }
     }
     setSelectedModule(null)
@@ -852,16 +1162,29 @@ function App() {
 
       {showingProfile ? (
         <ProfilePage
+          activity={userActivity}
+          activityError={activityError}
+          activityLoading={activityLoading}
+          favoriteBusyIds={favoriteBusyIds}
+          favorites={userFavorites}
+          favoritesError={favoritesError}
+          favoritesLoading={favoritesLoading}
+          isClearingActivity={isClearingActivity}
           isSigningOut={isSigningOut}
           key={authSession.user.id}
           onBackToDashboard={() => handleNavSelect('dashboard', 'top')}
           onChangePassword={changePassword}
+          onClearActivity={handleClearActivity}
           onExploreModules={() => handleNavSelect('modules', 'modules')}
           onNotify={notify}
+          onOpenModule={requestModuleAccess}
           onRemoveAvatar={handleRemoveAvatar}
+          onRetryActivity={() => loadActivity(authSession.user)}
+          onRetryFavorites={() => loadFavorites(authSession.user)}
           onRetryProfileLoad={() => loadProfile(authSession.user)}
           onSaveProfile={handleSaveProfile}
           onSignOut={signOut}
+          onToggleFavorite={handleToggleFavorite}
           onUploadAvatar={handleUploadAvatar}
           profile={userProfile}
           profileLoadError={profileLoadError}
@@ -1115,10 +1438,13 @@ function App() {
             <div aria-live="polite" className="module-grid">
               {filteredModules.map((module, index) => (
                 <ModuleCard
+                  favoriteBusy={Boolean(favoriteBusyIds[module.id])}
                   index={index}
+                  isFavorite={favoriteModuleIds.has(module.id)}
                   key={module.id}
                   module={module}
                   onOpen={requestModuleAccess}
+                  onToggleFavorite={handleToggleFavorite}
                 />
               ))}
             </div>
@@ -1282,6 +1608,9 @@ function App() {
           module={selectedModule}
           onAuthenticate={authenticate}
           onAuthenticationSuccess={handleAuthenticationSuccess}
+          onBlockedModuleLaunch={(launchedModule) => {
+            if (verifiedUser) void recordLaunch(verifiedUser, launchedModule)
+          }}
           onClose={closeAuthDialog}
           onForgotPassword={requestPasswordReset}
           onModeChange={setAuthMode}

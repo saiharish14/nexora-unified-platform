@@ -1,6 +1,13 @@
 import { Icon } from './Icon.jsx'
 
-export function ModuleCard({ module, onOpen, index = 0 }) {
+export function ModuleCard({
+  module,
+  onOpen,
+  isFavorite = false,
+  favoriteBusy = false,
+  onToggleFavorite,
+  index = 0,
+}) {
   const isExternal = Boolean(module.url)
 
   return (
@@ -12,12 +19,33 @@ export function ModuleCard({ module, onOpen, index = 0 }) {
         <span className="module-icon">
           <Icon name={module.icon} />
         </span>
-        <span
-          className={`availability${isExternal ? ' is-configured' : ' is-pending'}`}
-        >
-          <span className="availability__dot" />
-          {isExternal ? 'External Link' : 'In Development'}
-        </span>
+        <div className="module-card__top-actions">
+          <span
+            className={`availability${isExternal ? ' is-configured' : ' is-pending'}`}
+          >
+            <span className="availability__dot" />
+            {isExternal ? 'External Link' : 'In Development'}
+          </span>
+          {onToggleFavorite && (
+            <button
+              aria-label={
+                isFavorite
+                  ? `Remove ${module.name} from favourites`
+                  : `Add ${module.name} to favourites`
+              }
+              aria-pressed={isFavorite}
+              className={`favorite-button${isFavorite ? ' is-favorite' : ''}`}
+              disabled={favoriteBusy}
+              onClick={() => onToggleFavorite(module)}
+              title={
+                isFavorite ? 'Remove from favourites' : 'Add to favourites'
+              }
+              type="button"
+            >
+              <Icon name={isFavorite ? 'starFilled' : 'star'} />
+            </button>
+          )}
+        </div>
       </div>
       <div className="module-card__content">
         <span className="module-category">{module.category}</span>

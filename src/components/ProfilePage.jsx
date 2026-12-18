@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { modules } from '../data/modules.js'
 import { validateStrongPassword } from '../lib/password.js'
 import {
   getInitials,
@@ -6,6 +7,8 @@ import {
   validateProfileInput,
 } from '../lib/profile.js'
 import { Icon } from './Icon.jsx'
+
+const moduleById = new Map(modules.map((module) => [module.id, module]))
 
 const PROFILE_SECTIONS = [
   {
@@ -23,8 +26,14 @@ const PROFILE_SECTIONS = [
   {
     id: 'activity',
     label: 'My Activity',
-    description: 'Workspace history and timestamps',
+    description: 'Recently accessed modules',
     icon: 'activity',
+  },
+  {
+    id: 'favorites',
+    label: 'Favourite Modules',
+    description: 'Quick access to saved tools',
+    icon: 'star',
   },
   {
     id: 'preferences',
@@ -49,7 +58,20 @@ export function ProfilePage({
   profile,
   profileLoading,
   profileLoadError,
+  activity = [],
+  activityLoading = false,
+  activityError = '',
+  isClearingActivity = false,
+  favorites = [],
+  favoritesLoading = false,
+  favoritesError = '',
+  favoriteBusyIds = {},
   onRetryProfileLoad,
+  onRetryActivity,
+  onClearActivity,
+  onRetryFavorites,
+  onToggleFavorite,
+  onOpenModule,
   onSaveProfile,
   onUploadAvatar,
   onRemoveAvatar,
@@ -61,6 +83,7 @@ export function ProfilePage({
   onNotify,
 }) {
   const [activeSection, setActiveSection] = useState('personal')
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false)
   const [draftProfile, setDraftProfile] = useState({
     fullName: profile.fullName,
     phone: profile.phone,
@@ -402,12 +425,21 @@ export function ProfilePage({
           <nav className="profile-sidebar__nav">
             {PROFILE_SECTIONS.map((section) => {
               const isActive = activeSection === section.id
+              const badgeCount =
+                section.id === 'activity'
+                  ? activity.length
+                  : section.id === 'favorites'
+                    ? favorites.length
+                    : 0
               return (
                 <button
                   aria-current={isActive ? 'page' : undefined}
                   className={`profile-nav-item${isActive ? ' is-active' : ''}`}
                   key={section.id}
-                  onClick={() => setActiveSection(section.id)}
+                  onClick={() => {
+                    setConfirmClearHistory(false)
+                    setActiveSection(section.id)
+                  }}
                   type="button"
                 >
                   <span className="profile-nav-item__icon">
@@ -417,6 +449,9 @@ export function ProfilePage({
                     <strong>{section.label}</strong>
                     <small>{section.description}</small>
                   </span>
+                  {badgeCount > 0 && (
+                    <span className="profile-nav-badge">{badgeCount}</span>
+                  )}
                 </button>
               )
             })}
@@ -892,28 +927,303 @@ export function ProfilePage({
                 <div className="profile-card__header">
                   <div>
                     <h2 id="activity-feed-title">Recent Activity</h2>
-                    <p>Module launches and workspace events.</p>
+                    <p>
+                      Modules you have launched while signed in, ordered latest
+                      first.
+                    </p>
                   </div>
+                  {activity.length > 0 && !activityLoading && (
+                    <button
+                      className="account-button account-button--danger-subtle"
+                      disabled={isClearingActivity || confirmClearHistory}
+                      onClick={() => setConfirmClearHistory(true)}
+                      type="button"
+                    >
+                      <Icon className="button-icon" name="trash" />
+                      <span>Clear History</span>
+                    </button>
+                  )}
                 </div>
 
-                <div className="profile-empty-state" role="status">
-                  <span className="empty-state__icon">
-                    <Icon name="activity" />
-                  </span>
-                  <h3>No activity recorded yet</h3>
-                  <p>
-                    Module launch history and detailed activity logs are not
-                    available yet. Return to the dashboard to explore and open
-                    Nexora modules.
-                  </p>
-                  <button
-                    className="empty-state__reset"
-                    onClick={onExploreModules}
-                    type="button"
+                {confirmClearHistory && (
+                  <div className="profile-confirm-box" role="alertdialog" aria-labelledby="clear-history-confirm-title">
+                    <div>
+                      <strong id="clear-history-confirm-title">
+                        Clear all activity history?
+                      </strong>
+                      <p>
+                        This will permanently delete your recorded module
+                        launch history from your account.
+                      </p>
+                    </div>
+                    <div className="profile-confirm-box__actions">
+                      <button
+                        className="account-button account-button--secondary"
+                        disabled={isClearingActivity}
+                        onClick={() => setConfirmClearHistory(false)}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="account-button account-button--danger-solid"
+                        disabled={isClearingActivity}
+                        onClick={async () => {
+                          await onClearActivity?.()
+                          setConfirmClearHistory(false)
+                        }}
+                        type="button"
+                      >
+                        {isClearingActivity ? 'Clearing…' : 'Confirm Clear'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activityError && (
+                  <div
+                    className="profile-setup-banner profile-inline-alert"
+                    role="alert"
                   >
-                    Explore Modules
-                  </button>
+                    <div className="profile-setup-banner__copy">
+                      <Icon name="alertCircle" />
+                      <span>{activityError}</span>
+                    </div>
+                    <button
+                      className="account-button account-button--secondary"
+                      disabled={activityLoading}
+                      onClick={onRetryActivity}
+                      type="button"
+                    >
+                      {activityLoading ? 'Retrying…' : 'Retry'}
+                    </button>
+                  </div>
+                )}
+
+                {activityLoading ? (
+                  <p className="profile-loading-note" role="status">
+                    Loading your recent module launches…
+                  </p>
+                ) : activity.length > 0 ? (
+                  <ul className="profile-activity-list">
+                    {activity.map((item) => {
+                      const resolvedModule = moduleById.get(item.moduleId) || {
+                        id: item.moduleId,
+                        name: item.moduleName,
+                        icon: 'workspace',
+                      }
+
+                      return (
+                        <li className="profile-activity-item" key={item.id}>
+                          <div className="profile-activity-item__info">
+                            <span className="profile-activity-item__icon">
+                              <Icon name={resolvedModule.icon} />
+                            </span>
+                            <div className="profile-activity-item__meta">
+                              <div className="profile-activity-item__title-row">
+                                <strong>{item.moduleName}</strong>
+                                {resolvedModule.category && (
+                                  <span className="profile-mini-category">
+                                    {resolvedModule.category}
+                                  </span>
+                                )}
+                              </div>
+                              <time dateTime={item.accessedAt}>
+                                Accessed {formatTimestamp(item.accessedAt)}
+                              </time>
+                            </div>
+                          </div>
+
+                          <div className="profile-activity-item__actions">
+                            {resolvedModule.url ? (
+                              <button
+                                className="account-button account-button--secondary"
+                                onClick={() => onOpenModule?.(resolvedModule)}
+                                type="button"
+                              >
+                                <span>Reopen</span>
+                                <Icon className="button-icon" name="external" />
+                              </button>
+                            ) : (
+                              <span className="availability is-pending">
+                                <span className="availability__dot" />
+                                Unavailable
+                              </span>
+                            )}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  !activityError && (
+                    <div className="profile-empty-state" role="status">
+                      <span className="empty-state__icon">
+                        <Icon name="activity" />
+                      </span>
+                      <h3>No activity recorded yet</h3>
+                      <p>
+                        Launch any live module from the dashboard and your
+                        recent launches will appear here automatically.
+                      </p>
+                      <button
+                        className="empty-state__reset"
+                        onClick={onExploreModules}
+                        type="button"
+                      >
+                        Explore Modules
+                      </button>
+                    </div>
+                  )
+                )}
+              </section>
+            </div>
+          )}
+
+          {activeSection === 'favorites' && (
+            <div className="profile-panel-stack">
+              <section
+                aria-labelledby="favorites-title"
+                className="profile-card"
+              >
+                <div className="profile-card__header">
+                  <div>
+                    <h2 id="favorites-title">Favourite Modules</h2>
+                    <p>
+                      Quick access to modules you saved from the Nexora
+                      dashboard.
+                    </p>
+                  </div>
+                  <span className="module-count">
+                    <strong>{favorites.length}</strong>
+                    <span>{favorites.length === 1 ? ' saved' : ' saved'}</span>
+                  </span>
                 </div>
+
+                {favoritesError && (
+                  <div
+                    className="profile-setup-banner profile-inline-alert"
+                    role="alert"
+                  >
+                    <div className="profile-setup-banner__copy">
+                      <Icon name="alertCircle" />
+                      <span>{favoritesError}</span>
+                    </div>
+                    <button
+                      className="account-button account-button--secondary"
+                      disabled={favoritesLoading}
+                      onClick={onRetryFavorites}
+                      type="button"
+                    >
+                      {favoritesLoading ? 'Retrying…' : 'Retry'}
+                    </button>
+                  </div>
+                )}
+
+                {favoritesLoading ? (
+                  <p className="profile-loading-note" role="status">
+                    Loading your favourite modules…
+                  </p>
+                ) : favorites.length > 0 ? (
+                  <div className="profile-favorites-grid">
+                    {favorites.map((item) => {
+                      const resolvedModule = moduleById.get(item.moduleId) || {
+                        id: item.moduleId,
+                        name: item.moduleName,
+                        icon: 'workspace',
+                      }
+                      const isLive = Boolean(resolvedModule.url)
+                      const isBusy = Boolean(favoriteBusyIds[item.moduleId])
+
+                      return (
+                        <article
+                          className="profile-favorite-card"
+                          key={item.id || item.moduleId}
+                        >
+                          <div className="profile-favorite-card__top">
+                            <span className="module-icon">
+                              <Icon name={resolvedModule.icon} />
+                            </span>
+                            <button
+                              aria-label={`Remove ${item.moduleName} from favourites`}
+                              className="favorite-button is-favorite"
+                              disabled={isBusy}
+                              onClick={() => onToggleFavorite?.(resolvedModule)}
+                              title="Remove from favourites"
+                              type="button"
+                            >
+                              <Icon name="starFilled" />
+                            </button>
+                          </div>
+
+                          <div className="profile-favorite-card__body">
+                            <div className="profile-favorite-card__meta">
+                              {resolvedModule.category && (
+                                <span className="module-category">
+                                  {resolvedModule.category}
+                                </span>
+                              )}
+                              <span
+                                className={`availability${isLive ? ' is-configured' : ' is-pending'}`}
+                              >
+                                <span className="availability__dot" />
+                                {isLive ? 'External Link' : 'In Development'}
+                              </span>
+                            </div>
+                            <h3>{item.moduleName}</h3>
+                            {resolvedModule.description && (
+                              <p>{resolvedModule.description}</p>
+                            )}
+                          </div>
+
+                          <div className="profile-favorite-card__actions">
+                            <button
+                              className={`account-button ${isLive ? 'account-button--primary' : 'account-button--secondary'}`}
+                              onClick={() => onOpenModule?.(resolvedModule)}
+                              type="button"
+                            >
+                              <span>
+                                {isLive ? 'Open module' : 'View status'}
+                              </span>
+                              <Icon
+                                className="button-icon"
+                                name={isLive ? 'external' : 'clock'}
+                              />
+                            </button>
+                            <button
+                              className="account-button account-button--danger-subtle"
+                              disabled={isBusy}
+                              onClick={() => onToggleFavorite?.(resolvedModule)}
+                              type="button"
+                            >
+                              {isBusy ? 'Removing…' : 'Remove'}
+                            </button>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  !favoritesError && (
+                    <div className="profile-empty-state" role="status">
+                      <span className="empty-state__icon">
+                        <Icon name="star" />
+                      </span>
+                      <h3>No favourite modules saved yet</h3>
+                      <p>
+                        Click the star icon on any module card in the dashboard
+                        to save it here for quick access.
+                      </p>
+                      <button
+                        className="empty-state__reset"
+                        onClick={onExploreModules}
+                        type="button"
+                      >
+                        Explore Modules
+                      </button>
+                    </div>
+                  )
+                )}
               </section>
             </div>
           )}

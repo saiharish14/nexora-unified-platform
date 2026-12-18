@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import heroImg from './assets/hero.png'
 import nexoraLogo from './assets/nexora-logo.png'
-import {
-  AuthDialog,
-  ProfileDialog,
-  UnderDevelopmentDialog,
-} from './components/Dialogs.jsx'
+import { AuthDialog, UnderDevelopmentDialog } from './components/Dialogs.jsx'
 import { Icon } from './components/Icon.jsx'
 import { ModuleCard } from './components/ModuleCard.jsx'
+import { ProfilePage } from './components/ProfilePage.jsx'
 import { Toast } from './components/Toast.jsx'
 import {
   categories,
   modules,
   underDevelopmentModuleIds,
 } from './data/modules.js'
+import {
+  EMPTY_PROFILE,
+  fetchUserProfile,
+  getInitials,
+  removeUserAvatar,
+  saveUserProfile,
+  uploadUserAvatar,
+} from './lib/profile.js'
 import { supabase } from './lib/supabase.js'
 import './App.css'
 
@@ -52,6 +57,7 @@ function App() {
   const [activeNav, setActiveNav] = useState(() =>
     window.location.hash === '#modules' ? 'modules' : 'dashboard',
   )
+  const [activePage, setActivePage] = useState('dashboard')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [authMode, setAuthMode] = useState(() =>
     new URLSearchParams(window.location.search).get('auth') === 'password-reset'
@@ -64,10 +70,17 @@ function App() {
   const [authLoading, setAuthLoading] = useState(true)
   const [authInitializationError, setAuthInitializationError] = useState('')
   const [isSigningOut, setIsSigningOut] = useState(false)
+  const [profileState, setProfileState] = useState({
+    userId: null,
+    data: EMPTY_PROFILE,
+    loading: false,
+    error: '',
+  })
   const [passwordRecoveryReady, setPasswordRecoveryReady] = useState(false)
   const [notification, setNotification] = useState(null)
   const notificationId = useRef(0)
   const passwordRecoveryActive = useRef(false)
+  const pendingScrollTarget = useRef(null)
   const confirmationRedirectPending = useRef(
     new URLSearchParams(window.location.search).get('auth') ===
       'email-confirmation',
@@ -82,6 +95,72 @@ function App() {
     setNotification((current) => (current?.id === id ? null : current))
   }, [])
 
+  const loadProfile = useCallback(async (user) => {
+    if (!user?.id) {
+      setProfileState({
+        userId: null,
+        data: EMPTY_PROFILE,
+        loading: false,
+        error: '',
+      })
+      return
+    }
+
+    setProfileState((current) => ({
+      userId: user.id,
+      data: current.userId === user.id ? current.data : EMPTY_PROFILE,
+      loading: true,
+      error: '',
+    }))
+
+    try {
+      const loadedProfile = await fetchUserProfile(user)
+      setProfileState({
+        userId: user.id,
+        data: loadedProfile,
+        loading: false,
+        error: '',
+      })
+    } catch (error) {
+      setProfileState({
+        userId: user.id,
+        data: EMPTY_PROFILE,
+        loading: false,
+        error: error.message || 'Unable to load your profile.',
+      })
+    }
+  }, [])
+
+  useEffect(() => {
+    const verifiedUser = isVerifiedSession(authSession) ? authSession.user : null
+    if (!verifiedUser) return undefined
+
+    let active = true
+    fetchUserProfile(verifiedUser)
+      .then((loadedProfile) => {
+        if (!active) return
+        setProfileState({
+          userId: verifiedUser.id,
+          data: loadedProfile,
+          loading: false,
+          error: '',
+        })
+      })
+      .catch((error) => {
+        if (!active) return
+        setProfileState({
+          userId: verifiedUser.id,
+          data: EMPTY_PROFILE,
+          loading: false,
+          error: error.message || 'Unable to load your profile.',
+        })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [authSession])
+
   useEffect(() => {
     let active = true
     let authEventVersion = 0
@@ -94,16 +173,20 @@ function App() {
       if (event === 'PASSWORD_RECOVERY') {
         passwordRecoveryActive.current = true
         setPasswordRecoveryReady(true)
+        setActivePage('dashboard')
         setAuthMode('reset')
         setSelectedModule(null)
         setAuthSession(null)
       } else if (passwordRecoveryActive.current) {
         setAuthSession(null)
       } else {
-        setAuthSession(isVerifiedSession(session) ? session : null)
+        const verifiedSession = isVerifiedSession(session) ? session : null
+        setAuthSession(verifiedSession)
+        if (!verifiedSession) setActivePage('dashboard')
       }
 
       if (event === 'SIGNED_OUT') {
+        setActivePage('dashboard')
         setSelectedModule(null)
         passwordRecoveryActive.current = false
         setPasswordRecoveryReady(false)
@@ -162,6 +245,18 @@ function App() {
   }, [notify])
 
   useEffect(() => {
+    if (activePage !== 'dashboard') return undefined
+
+    if (pendingScrollTarget.current) {
+      const targetId = pendingScrollTarget.current
+      pendingScrollTarget.current = null
+      if (targetId === 'top') {
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      } else {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth' })
+      }
+    }
+
     const modulesEl = document.getElementById('modules')
     if (!modulesEl || typeof IntersectionObserver === 'undefined') return undefined
 
@@ -180,9 +275,11 @@ function App() {
 
     observer.observe(modulesEl)
     return () => observer.disconnect()
-  }, [])
+  }, [activePage])
 
   useEffect(() => {
+    if (activePage !== 'dashboard') return undefined
+
     const revealTargets = document.querySelectorAll('[data-reveal]')
     if (!revealTargets.length) return undefined
 
@@ -208,7 +305,7 @@ function App() {
 
     revealTargets.forEach((el) => observer.observe(el))
     return () => observer.disconnect()
-  }, [])
+  }, [activePage])
 
   useEffect(() => {
     if (!mobileMenuOpen) return undefined
@@ -331,6 +428,13 @@ function App() {
       if (error) throw error
 
       setAuthSession(null)
+      setProfileState({
+        userId: null,
+        data: EMPTY_PROFILE,
+        loading: false,
+        error: '',
+      })
+      setActivePage('dashboard')
       setSelectedModule(null)
       setAuthMode(null)
       setMobileMenuOpen(false)
@@ -340,6 +444,63 @@ function App() {
     } finally {
       setIsSigningOut(false)
     }
+  }
+
+  const verifiedUser = isVerifiedSession(authSession) ? authSession.user : null
+  const isCurrentUserProfile =
+    Boolean(verifiedUser?.id) && profileState.userId === verifiedUser.id
+  const userProfile = isCurrentUserProfile ? profileState.data : EMPTY_PROFILE
+  const profileLoading = Boolean(verifiedUser) && (
+    !isCurrentUserProfile || profileState.loading
+  )
+  const profileLoadError = isCurrentUserProfile ? profileState.error : ''
+
+  async function handleSaveProfile(fields) {
+    if (!verifiedUser) {
+      throw new Error('Sign in before saving your profile.')
+    }
+
+    const saved = await saveUserProfile(verifiedUser, fields)
+    setProfileState({
+      userId: verifiedUser.id,
+      data: saved,
+      loading: false,
+      error: '',
+    })
+    notify('success', 'Your profile information has been saved.')
+    return saved
+  }
+
+  async function handleUploadAvatar(file) {
+    if (!verifiedUser) {
+      throw new Error('Sign in before uploading a profile photo.')
+    }
+
+    const updated = await uploadUserAvatar(verifiedUser, file, userProfile)
+    setProfileState({
+      userId: verifiedUser.id,
+      data: updated,
+      loading: false,
+      error: '',
+    })
+    notify('success', 'Your profile photo has been updated.')
+    return updated
+  }
+
+  async function handleRemoveAvatar() {
+    if (!verifiedUser) {
+      throw new Error('Sign in before removing your profile photo.')
+    }
+
+    const updated = await removeUserAvatar(verifiedUser, userProfile)
+    setProfileState({
+      userId: verifiedUser.id,
+      data: updated,
+      loading: false,
+      error: '',
+    })
+    notify('info', 'Your profile photo has been removed.')
+    return updated
   }
 
   function requestModuleAccess(module) {
@@ -388,6 +549,16 @@ function App() {
 
   function openAccountDialog(mode) {
     setMobileMenuOpen(false)
+    if (mode === 'profile') {
+      if (!isVerifiedSession(authSession)) {
+        setAuthMode('signin')
+        return
+      }
+      setAuthMode(null)
+      setActivePage('profile')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
     setAuthMode(mode)
   }
 
@@ -413,7 +584,12 @@ function App() {
     }
   }
 
-  function handleNavSelect(target) {
+  function handleNavSelect(target, sectionId = null) {
+    if (activePage !== 'dashboard') {
+      pendingScrollTarget.current =
+        sectionId || (target === 'modules' ? 'modules' : 'top')
+      setActivePage('dashboard')
+    }
     setActiveNav(target)
     setMobileMenuOpen(false)
   }
@@ -437,6 +613,10 @@ function App() {
 
   const liveModuleCount = modules.filter((module) => Boolean(module.url)).length
   const isSignedIn = Boolean(authSession?.user)
+  const showingProfile = activePage === 'profile' && isVerifiedSession(authSession)
+  const navDisplayName =
+    userProfile.fullName.trim() || authSession?.user?.email || ''
+  const navInitials = getInitials(userProfile.fullName)
 
   return (
     <div className="app-shell" id="dashboard">
@@ -454,16 +634,20 @@ function App() {
 
           <nav aria-label="Main navigation" className="main-nav">
             <a
-              aria-current={activeNav === 'dashboard' ? 'page' : undefined}
-              className={`main-nav__link${activeNav === 'dashboard' ? ' is-active' : ''}`}
+              aria-current={
+                !showingProfile && activeNav === 'dashboard' ? 'page' : undefined
+              }
+              className={`main-nav__link${!showingProfile && activeNav === 'dashboard' ? ' is-active' : ''}`}
               href="#dashboard"
               onClick={() => handleNavSelect('dashboard')}
             >
               Dashboard
             </a>
             <a
-              aria-current={activeNav === 'modules' ? 'page' : undefined}
-              className={`main-nav__link${activeNav === 'modules' ? ' is-active' : ''}`}
+              aria-current={
+                !showingProfile && activeNav === 'modules' ? 'page' : undefined
+              }
+              className={`main-nav__link${!showingProfile && activeNav === 'modules' ? ' is-active' : ''}`}
               href="#modules"
               onClick={() => handleNavSelect('modules')}
             >
@@ -486,14 +670,29 @@ function App() {
                 </span>
               ) : isSignedIn ? (
                 <>
-                  <span
-                    className="auth-user-email"
-                    title={authSession.user.email}
-                  >
-                    {authSession.user.email}
-                  </span>
                   <button
-                    className="account-button account-button--secondary"
+                    aria-label={`Open profile for ${navDisplayName}`}
+                    className={`nav-user-chip${showingProfile ? ' is-active' : ''}`}
+                    onClick={() => openAccountDialog('profile')}
+                    title={authSession.user.email}
+                    type="button"
+                  >
+                    <span className="nav-user-avatar">
+                      {userProfile.avatarUrl ? (
+                        <img alt="" src={userProfile.avatarUrl} />
+                      ) : navInitials ? (
+                        <span className="nav-user-avatar__initials">
+                          {navInitials}
+                        </span>
+                      ) : (
+                        <Icon name="account" />
+                      )}
+                    </span>
+                    <span className="auth-user-email">{navDisplayName}</span>
+                  </button>
+                  <button
+                    aria-current={showingProfile ? 'page' : undefined}
+                    className={`account-button account-button--secondary${showingProfile ? ' is-active' : ''}`}
                     onClick={() => openAccountDialog('profile')}
                     type="button"
                   >
@@ -545,16 +744,22 @@ function App() {
           <div className="mobile-drawer" id="mobile-navigation-drawer">
             <nav aria-label="Mobile navigation" className="mobile-drawer__nav">
               <a
-                aria-current={activeNav === 'dashboard' ? 'page' : undefined}
-                className={`mobile-drawer__link${activeNav === 'dashboard' ? ' is-active' : ''}`}
+                aria-current={
+                  !showingProfile && activeNav === 'dashboard'
+                    ? 'page'
+                    : undefined
+                }
+                className={`mobile-drawer__link${!showingProfile && activeNav === 'dashboard' ? ' is-active' : ''}`}
                 href="#dashboard"
                 onClick={() => handleNavSelect('dashboard')}
               >
                 Dashboard
               </a>
               <a
-                aria-current={activeNav === 'modules' ? 'page' : undefined}
-                className={`mobile-drawer__link${activeNav === 'modules' ? ' is-active' : ''}`}
+                aria-current={
+                  !showingProfile && activeNav === 'modules' ? 'page' : undefined
+                }
+                className={`mobile-drawer__link${!showingProfile && activeNav === 'modules' ? ' is-active' : ''}`}
                 href="#modules"
                 onClick={() => handleNavSelect('modules')}
               >
@@ -580,12 +785,33 @@ function App() {
                 </span>
               ) : isSignedIn ? (
                 <>
-                  <span className="mobile-drawer__email">
-                    {authSession.user.email}
-                  </span>
+                  <div className="mobile-drawer__identity">
+                    <span className="nav-user-avatar">
+                      {userProfile.avatarUrl ? (
+                        <img alt="" src={userProfile.avatarUrl} />
+                      ) : navInitials ? (
+                        <span className="nav-user-avatar__initials">
+                          {navInitials}
+                        </span>
+                      ) : (
+                        <Icon name="account" />
+                      )}
+                    </span>
+                    <div className="mobile-drawer__identity-copy">
+                      {userProfile.fullName.trim() && (
+                        <strong className="mobile-drawer__name">
+                          {userProfile.fullName.trim()}
+                        </strong>
+                      )}
+                      <span className="mobile-drawer__email">
+                        {authSession.user.email}
+                      </span>
+                    </div>
+                  </div>
                   <div className="mobile-drawer__buttons">
                     <button
-                      className="account-button account-button--secondary"
+                      aria-current={showingProfile ? 'page' : undefined}
+                      className={`account-button account-button--secondary${showingProfile ? ' is-active' : ''}`}
                       onClick={() => openAccountDialog('profile')}
                       type="button"
                     >
@@ -624,7 +850,26 @@ function App() {
         )}
       </header>
 
-      <main className="page-content">
+      {showingProfile ? (
+        <ProfilePage
+          isSigningOut={isSigningOut}
+          key={authSession.user.id}
+          onBackToDashboard={() => handleNavSelect('dashboard', 'top')}
+          onChangePassword={changePassword}
+          onExploreModules={() => handleNavSelect('modules', 'modules')}
+          onNotify={notify}
+          onRemoveAvatar={handleRemoveAvatar}
+          onRetryProfileLoad={() => loadProfile(authSession.user)}
+          onSaveProfile={handleSaveProfile}
+          onSignOut={signOut}
+          onUploadAvatar={handleUploadAvatar}
+          profile={userProfile}
+          profileLoadError={profileLoadError}
+          profileLoading={profileLoading}
+          user={authSession.user}
+        />
+      ) : (
+        <main className="page-content">
         <section aria-labelledby="hero-title" className="hero-panel">
           <div aria-hidden="true" className="hero-panel__glow" />
           <div className="hero-copy">
@@ -923,6 +1168,7 @@ function App() {
           </a>
         </section>
       </main>
+      )}
 
       <footer className="site-footer">
         <div className="site-footer__main">
@@ -957,7 +1203,12 @@ function App() {
             <a href="#modules" onClick={() => handleNavSelect('modules')}>
               Modules
             </a>
-            <a href="#how-it-works">How It Works</a>
+            <a
+              href="#how-it-works"
+              onClick={() => handleNavSelect('dashboard', 'how-it-works')}
+            >
+              How It Works
+            </a>
           </nav>
 
           <div
@@ -1023,32 +1274,22 @@ function App() {
         </div>
       </footer>
 
-      {authMode &&
-        (authMode === 'profile' && isVerifiedSession(authSession) ? (
-          <ProfileDialog
-            email={authSession.user.email}
-            onChangePassword={changePassword}
-            onClose={() => setAuthMode(null)}
-            onNotify={notify}
-          />
-        ) : (
-          authMode !== 'profile' && (
-            <AuthDialog
-              authenticationError={authInitializationError}
-              clearAuthRedirect={clearAuthRedirect}
-              mode={authMode}
-              module={selectedModule}
-              onAuthenticate={authenticate}
-              onAuthenticationSuccess={handleAuthenticationSuccess}
-              onClose={closeAuthDialog}
-              onForgotPassword={requestPasswordReset}
-              onModeChange={setAuthMode}
-              onNotify={notify}
-              onResetPassword={updatePassword}
-              recoveryReady={passwordRecoveryReady}
-            />
-          )
-        ))}
+      {authMode && (
+        <AuthDialog
+          authenticationError={authInitializationError}
+          clearAuthRedirect={clearAuthRedirect}
+          mode={authMode}
+          module={selectedModule}
+          onAuthenticate={authenticate}
+          onAuthenticationSuccess={handleAuthenticationSuccess}
+          onClose={closeAuthDialog}
+          onForgotPassword={requestPasswordReset}
+          onModeChange={setAuthMode}
+          onNotify={notify}
+          onResetPassword={updatePassword}
+          recoveryReady={passwordRecoveryReady}
+        />
+      )}
 
       {underDevelopmentModule && (
         <UnderDevelopmentDialog
